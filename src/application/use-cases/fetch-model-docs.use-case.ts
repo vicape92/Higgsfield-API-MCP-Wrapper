@@ -1,9 +1,10 @@
+import type { DocPage } from '../../domain/entities/docs.js';
 import type { DocsCatalogPort } from '../../domain/ports/docs-catalog.port.js';
 
 export class FetchModelDocsUseCase {
   constructor(private readonly docsCatalog: DocsCatalogPort) {}
 
-  async execute(path?: string): Promise<{ url: string; content: string }> {
-    return this.docsCatalog.fetchDoc(path);
+  async execute(pathOrUrl?: string, bypassCache = false): Promise<DocPage> {
+    return this.docsCatalog.fetchDoc(pathOrUrl, { bypassCache });
   }
 }

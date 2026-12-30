@@ -1,111 +1,32 @@
-# Open Higgsfield MCP Wrapper
+# Open Higgsfield MCP Wrapper (`v1.2.0`)
 
-Un servidor **Model Context Protocol (MCP)** en TypeScript con arquitectura hexagonal, empaquetado en Docker y preparado para desplegarse detrás de Caddy (por ejemplo, gestionado con **Arcane**), que conecta cualquier agente de IA con la API de pago por uso de **Open Higgsfield** (`https://api.higgsfield.ai`).
+## Qué es
 
----
+Un servidor **Model Context Protocol (MCP)** en **TypeScript**, con **arquitectura hexagonal** y empaquetado en **Docker**, preparado para desplegar detrás de un proxy HTTPS (como Caddy en Arcane) y conectar agentes de IA —incluyendo **ChatGPT web (OAuth 2.1)**, Claude Code, Codex o Cursor— directamente a la API REST de **Open Higgsfield** (`https://api.higgsfield.ai`).
 
-## ¿Qué es este proyecto?
+## Por qué se ha construido
 
-Es un *wrapper* ligero y desacoplado que expone las capacidades de generación de imágenes y vídeo de **Open Higgsfield** como herramientas MCP sobre **Streamable HTTP (HTTPS)**.
+El servidor MCP oficial de Higgsfield solo permite usar el plan de suscripción tradicional. En flujos de trabajo con agentes, **pagar por uso mediante la API de Open Higgsfield resulta más económico y predecible**.
 
-En lugar de acoplar el servidor a una lista fija de modelos, el wrapper:
-- Permite invocar cualquier modelo disponible en `api.higgsfield.ai` mediante su `model_id` y payload JSON.
-- Incluye acceso integrado a la documentación oficial (`docs.higgsfield.ai/docs/llms.txt`) para que el propio agente descubra los modelos y esquemas actualizados antes de generar.
-- Gestiona el ciclo asíncrono completo de las generaciones: envío (`submit`), consulta de estado (`get_status`), espera acotada (`wait_for_result`), cancelación (`cancel`), borrado de datos (`delete`) y generación de URLs prefirmadas para subir archivos (`create_upload_url`).
+Este wrapper permite que tus agentes descubran modelos actualizados, lean sus esquemas reales y lancen generaciones de imagen y vídeo contra tu API key de pago por uso (`KEY_ID:KEY_SECRET`).
 
----
+## Autenticación dual (OAuth 2.1 + Bearer estático)
 
-## ¿Por qué se ha construido?
+* **ChatGPT web / clientes OAuth MCP:** implementa descubrimiento **RFC 9728** (`/.well-known/oauth-protected-resource`), **RFC 8414** (`/.well-known/oauth-authorization-server`), **Dynamic Client Registration (RFC 7591)** (`/oauth/register`), flujo **Authorization Code + PKCE S256** con parámetro `iss` (RFC 9207) y `resource` (RFC 8707), y **Refresh Tokens** stateless firmados con HMAC-SHA256 (sobreviven a reinicios del contenedor sin base de datos).
+* **Agentes con token estático (Codex, Claude Code, Cursor, scripts):** siguen funcionando contra `/mcp` enviando `Authorization: Bearer <MCP_AUTH_TOKEN>`.
+* **Contraseña del consentimiento OAuth:** al conectar ChatGPT se abrirá la pantalla `/oauth/authorize` pidiendo `OAUTH_LOGIN_PASSWORD` (o directamente tu `MCP_AUTH_TOKEN` si no defines una contraseña aparte).
+* **Revocación:** rotar `MCP_AUTH_TOKEN` invalida de inmediato todos los tokens OAuth emitidos anteriormente.
 
-El **MCP oficial de Higgsfield** está ligado a su plan de **suscripción mensual**. Para muchos flujos de trabajo con agentes de IA —especialmente usos intermitentes, automatizaciones o pruebas puntuales— pagar una cuota fija resulta menos rentable que el modelo de **pago por uso (por token/generación)** que ofrece la API de **Open Higgsfield** (`open.higgsfield.ai`).
+## Descubrimiento dinámico de modelos
 
-Este proyecto nace para cubrir ese hueco:
-- **Pago por uso real:** permite que tu agente utilice la API de Open Higgsfield con tu `HIGGSFIELD_API_KEY` en lugar de depender de una suscripción tradicional.
-- **Control y seguridad:** se despliega en tu propia infraestructura con autenticación Bearer (`MCP_AUTH_TOKEN`), validación de cabeceras `Host` y ejecución en contenedor *read-only* sin privilegios.
-- **Mantenibilidad:** construido en TypeScript con **arquitectura hexagonal** (Dominio, Aplicación e Infraestructura) para facilitar pruebas unitarias y cambios de transporte o adaptadores sin tocar la lógica de negocio.
+1. `higgsfield_list_models`: parsea `/docs/llms.txt` con caché TTL (`DOCS_CACHE_TTL_MS`).
+2. `higgsfield_search_docs`: consulta la API oficial de búsqueda `GET /docs/.well-known/search?q=...`.
+3. `higgsfield_get_docs`: lee los `.md` de cada familia y workflow (acepta URLs absolutas de `docs.higgsfield.ai` o rutas relativas).
+4. `higgsfield_submit_generation` + `higgsfield_wait_for_result` / `higgsfield_get_status` / `higgsfield_cancel_request` / `higgsfield_delete_request_data` / `higgsfield_create_upload_url`.
 
----
+## Conexión en ChatGPT web (OAuth)
 
-## Arquitectura
-
-```text
-src/
-├── domain/          # Entidades, errores de dominio y puertos (sin dependencias externas)
-├── application/     # Casos de uso (submit, status, wait, cancel, delete, upload, docs)
-├── infrastructure/  # Adaptadores HTTP a Higgsfield, servidor MCP Express y configuración
-└── main.ts          # Composition root
-```
-
----
-
-## Herramientas MCP expuestas
-
-| Herramienta | Propósito |
-| :--- | :--- |
-| `higgsfield_get_docs` | Consulta `/docs/llms.txt` o una ruta de `docs.higgsfield.ai` para obtener el `model_id` y el esquema exacto. |
-| `higgsfield_create_upload_url` | Genera una URL prefirmada para subir imágenes, audio o vídeo antes de usarlos en una generación. |
-| `higgsfield_submit_generation` | Envía una generación asíncrona a `POST /{model_id}` y devuelve `request_id` y `status_url`. |
-| `higgsfield_get_status` | Consulta el estado actual (`queued`, `in_progress`, `completed`, `failed`, `nsfw`, `canceled`) y las URLs resultantes. |
-| `higgsfield_wait_for_result` | Realiza *polling* con timeout acotado hasta alcanzar un estado terminal. |
-| `higgsfield_cancel_request` | Cancela una solicitud que todavía esté en cola (`queued`). |
-| `higgsfield_delete_request_data` | Elimina los archivos y parámetros de una solicitud ya finalizada. |
-
----
-
-## Variables de entorno
-
-Copia `.env.example` o configúralas directamente en **Arcane**:
-
-```env
-# Credencial de Open Higgsfield (formato obligatorio: KEY_ID:KEY_SECRET)
-HIGGSFIELD_API_KEY=tu_key_id:tu_key_secret
-
-# Token Bearer para proteger el endpoint /mcp (ej: openssl rand -hex 32)
-MCP_AUTH_TOKEN=tu_token_secreto_largo
-
-# Dominio público permitido (evita errores 403 por protección DNS rebinding)
-MCP_ALLOWED_HOSTS=mcp-higgsfield.tudominio.com,localhost,127.0.0.1
-
-# Opcionales
-HIGGSFIELD_API_BASE_URL=https://api.higgsfield.ai
-HTTP_TIMEOUT_MS=30000
-MAX_POLL_TIMEOUT_MS=120000
-```
-
----
-
-## Despliegue en Docker (Arcane + Caddy existente)
-
-1. Ajusta el nombre de la red externa de Caddy en `compose.yaml` (por defecto `caddy_net`) o expón `127.0.0.1:3000:3000` si tu Caddy corre nativo en el host.
-2. Configura las variables de entorno anteriores en el proyecto dentro de Arcane.
-3. Añade el bloque `reverse_proxy` a tu Caddy existente (con `flush_interval -1` para no romper el streaming MCP) y recarga Caddy:
-   ```caddyfile
-   mcp-higgsfield.tudominio.com {
-       encode zstd gzip
-
-       reverse_proxy higgsfield-mcp:3000 {
-           flush_interval -1
-       }
-   }
-   ```
-4. Levanta el stack desde Arcane y verifica el estado en `https://mcp-higgsfield.tudominio.com/health`.
-
----
-
-## Conexión desde un agente de IA
-
-Configura tu cliente MCP (Streamable HTTP sobre HTTPS) apuntando al endpoint `/mcp` con el token Bearer definido:
-
-```json
-{
-  "mcpServers": {
-    "open-higgsfield": {
-      "type": "http",
-      "url": "https://mcp-higgsfield.tudominio.com/mcp",
-      "headers": {
-        "Authorization": "Bearer TU_MCP_AUTH_TOKEN"
-      }
-    }
-  }
-}
-```
+1. Abre **Plugins** → **`+`** → **Add custom MCP server**.
+2. **Server URL:** `https://higgsfield-mcp.victorcastro.es/mcp`
+3. **Authentication:** selecciona **OAuth** (deja Client ID y Client Secret vacíos para usar Dynamic Client Registration automáticamente).
+4. Al abrirse tu pantalla de autorización en `https://higgsfield-mcp.victorcastro.es/oauth/authorize`, introduce tu `OAUTH_LOGIN_PASSWORD` (o tu `MCP_AUTH_TOKEN`) y pulsa **Autorizar**.

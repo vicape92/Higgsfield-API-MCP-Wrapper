@@ -19,7 +19,7 @@ export class SubmitGenerationUseCase {
       normalizedModelId.includes('//')
     ) {
       throw new ValidationError(
-        `modelId inválido: "${command.modelId}". Usa el path del modelo sin dominio (ej. "higgsfield-ai/soul/v2/standard").`,
+        `modelId inválido: "${command.modelId}". Usa el path del endpoint sin dominio ni verbo HTTP (ej. "meta/muse-image-2.0/text-to-image").`,
       );
     }
 

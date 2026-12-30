@@ -36,7 +36,7 @@ function createFakeGateway(): HiggsfieldGatewayPort {
 }
 
 describe('Use cases validation', () => {
-  it('normaliza barras iniciales en modelId y envía el job', async () => {
+  it('normaliza barras iniciales y acepta endpoints con versión decimal', async () => {
     let capturedModelId = '';
     const gateway = createFakeGateway();
     gateway.submitGeneration = async (cmd) => {
@@ -46,11 +46,11 @@ describe('Use cases validation', () => {
 
     const uc = new SubmitGenerationUseCase(gateway);
     const res = await uc.execute({
-      modelId: '/higgsfield-ai/soul/v2/standard',
+      modelId: '/meta/muse-image-2.0/text-to-image',
       input: { prompt: 'studio product shot' },
     });
 
-    assert.equal(capturedModelId, 'higgsfield-ai/soul/v2/standard');
+    assert.equal(capturedModelId, 'meta/muse-image-2.0/text-to-image');
     assert.equal(res.requestId, 'req_12345678');
   });
 

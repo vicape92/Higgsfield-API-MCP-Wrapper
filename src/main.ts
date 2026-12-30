@@ -3,6 +3,8 @@ import { CreateUploadUrlUseCase } from './application/use-cases/create-upload-ur
 import { DeleteGenerationUseCase } from './application/use-cases/delete-generation.use-case.js';
 import { FetchModelDocsUseCase } from './application/use-cases/fetch-model-docs.use-case.js';
 import { GetGenerationStatusUseCase } from './application/use-cases/get-generation-status.use-case.js';
+import { ListModelsUseCase } from './application/use-cases/list-models.use-case.js';
+import { SearchDocsUseCase } from './application/use-cases/search-docs.use-case.js';
 import { SubmitGenerationUseCase } from './application/use-cases/submit-generation.use-case.js';
 import { WaitGenerationUseCase } from './application/use-cases/wait-generation.use-case.js';
 import { startMcpHttpServer } from './infrastructure/adapters/inbound/mcp/http-server.js';
@@ -22,6 +24,7 @@ function bootstrap(): void {
   const docsCatalog = new HiggsfieldDocsAdapter(
     config.higgsfieldDocsBaseUrl,
     config.httpTimeoutMs,
+    config.docsCacheTtlMs,
   );
 
   const useCases = {
@@ -35,6 +38,8 @@ function bootstrap(): void {
     deleteGeneration: new DeleteGenerationUseCase(higgsfieldGateway),
     createUploadUrl: new CreateUploadUrlUseCase(higgsfieldGateway),
     fetchModelDocs: new FetchModelDocsUseCase(docsCatalog),
+    searchDocs: new SearchDocsUseCase(docsCatalog),
+    listModels: new ListModelsUseCase(docsCatalog),
   };
 
   const httpServer = startMcpHttpServer(config, useCases);

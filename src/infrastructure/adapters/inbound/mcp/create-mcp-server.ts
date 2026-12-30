@@ -10,6 +10,8 @@ import type { CreateUploadUrlUseCase } from '../../../../application/use-cases/c
 import type { DeleteGenerationUseCase } from '../../../../application/use-cases/delete-generation.use-case.js';
 import type { FetchModelDocsUseCase } from '../../../../application/use-cases/fetch-model-docs.use-case.js';
 import type { GetGenerationStatusUseCase } from '../../../../application/use-cases/get-generation-status.use-case.js';
+import type { ListModelsUseCase } from '../../../../application/use-cases/list-models.use-case.js';
+import type { SearchDocsUseCase } from '../../../../application/use-cases/search-docs.use-case.js';
 import type { SubmitGenerationUseCase } from '../../../../application/use-cases/submit-generation.use-case.js';
 import type { WaitGenerationUseCase } from '../../../../application/use-cases/wait-generation.use-case.js';
 
@@ -21,7 +23,20 @@ export interface McpUseCases {
   deleteGeneration: DeleteGenerationUseCase;
   createUploadUrl: CreateUploadUrlUseCase;
   fetchModelDocs: FetchModelDocsUseCase;
+  searchDocs: SearchDocsUseCase;
+  listModels: ListModelsUseCase;
 }
+
+const SERVER_INSTRUCTIONS = [
+  'Servidor MCP para la API de pago por uso de Open Higgsfield (api.higgsfield.ai).',
+  'Reglas obligatorias antes de ejecutar una generación (que consume saldo):',
+  '1. Nunca inventes un model_id ni nombres de parámetros.',
+  '2. Descubre modelos con higgsfield_list_models o busca capacidades/modelos específicos con higgsfield_search_docs.',
+  '3. Abre la página de la familia del modelo y después el .md del workflow concreto (ej. text-to-image.md, edit.md) usando higgsfield_get_docs para verificar el endpoint exacto (sin el prefijo POST /) y el esquema JSON de entrada.',
+  '4. Distingue modelos preview de production; no sustituyas silenciosamente modelos ni entornos.',
+  '5. Si higgsfield_submit_generation devuelve HTTP 400 o 422, inspecciona "details" en el error y corrige el payload sin cambiar de modelo salvo indicación del usuario.',
+  '6. Usa higgsfield_wait_for_result (polling acotado) o higgsfield_get_status para recuperar URLs finales.',
+].join('\n');
 
 function toJsonToolResult(data: unknown) {
   return {
@@ -42,6 +57,7 @@ function toErrorToolResult(err: unknown) {
               code: err.code,
               statusCode: err.statusCode,
               correlationId: err.correlationId,
+              details: err.details,
             },
             null,
             2,
@@ -66,10 +82,15 @@ function toErrorToolResult(err: unknown) {
 }
 
 export function createHiggsfieldMcpServer(useCases: McpUseCases): McpServer {
-  const server = new McpServer({
-    name: 'open-higgsfield-mcp',
-    version: '1.0.0',
-  });
+  const server = new McpServer(
+    {
+      name: 'open-higgsfield-mcp',
+      version: '1.2.0',
+    },
+    {
+      instructions: SERVER_INSTRUCTIONS,
+    },
+  );
 
   server.registerResource(
     'higgsfield-docs-index',
@@ -94,16 +115,24 @@ export function createHiggsfieldMcpServer(useCases: McpUseCases): McpServer {
   );
 
   server.registerTool(
-    'higgsfield_get_docs',
+    'higgsfield_list_models',
     {
-      title: 'Consultar documentación de modelos Higgsfield',
+      title: 'Listar familias de modelos documentadas en Higgsfield',
       description:
-        'Obtiene /docs/llms.txt (por defecto) o una página específica de docs.higgsfield.ai para verificar el model_id y el esquema JSON exacto antes de lanzar una generación.',
+        'Devuelve una lista compacta de modelos de imagen y vídeo publicados en /docs/llms.txt con su URL .md y marca preview. Úsalo como primer paso antes de abrir el .md de un modelo o workflow.',
       inputSchema: z.object({
-        path: z
+        modality: z
+          .enum(['all', 'image', 'video', 'other'])
+          .optional()
+          .describe('Filtrar por modalidad (por defecto "all").'),
+        query: z
           .string()
           .optional()
-          .describe('Ruta relativa en docs.higgsfield.ai. Por defecto: "/docs/llms.txt".'),
+          .describe('Filtro opcional por texto sobre nombre o descripción (ej. "4K", "edit", "muse").'),
+        refresh: z
+          .boolean()
+          .optional()
+          .describe('Si es true, ignora la caché TTL y recarga /docs/llms.txt en vivo.'),
       }),
       annotations: {
         readOnlyHint: true,
@@ -112,9 +141,85 @@ export function createHiggsfieldMcpServer(useCases: McpUseCases): McpServer {
         openWorldHint: true,
       },
     },
-    async ({ path }) => {
+    async ({ modality, query, refresh }) => {
       try {
-        const doc = await useCases.fetchModelDocs.execute(path);
+        const catalog = await useCases.listModels.execute({
+          modality,
+          query,
+          refresh,
+        });
+        return toJsonToolResult(catalog);
+      } catch (err) {
+        return toErrorToolResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'higgsfield_search_docs',
+    {
+      title: 'Buscar en la documentación oficial de Higgsfield',
+      description:
+        'Consulta la API oficial de búsqueda para agentes (GET /docs/.well-known/search?q=...) y devuelve resultados en Markdown. Úsalo para descubrir modelos, workflows, parámetros soportados o guías sin rastrear páginas a mano.',
+      inputSchema: z.object({
+        query: z
+          .string()
+          .min(2)
+          .max(300)
+          .describe('Palabras clave o consulta natural (ej. "image to video duration", "muse edit parameters").'),
+        refresh: z
+          .boolean()
+          .optional()
+          .describe('Si es true, omite la caché TTL para esta consulta.'),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async ({ query, refresh }) => {
+      try {
+        const result = await useCases.searchDocs.execute(query, Boolean(refresh));
+        return toJsonToolResult(result);
+      } catch (err) {
+        return toErrorToolResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'higgsfield_get_docs',
+    {
+      title: 'Leer página Markdown de documentación o workflow de un modelo',
+      description:
+        'Obtiene una página .md concreta de docs.higgsfield.ai (acepta tanto URL completa de docs.higgsfield.ai como ruta relativa). Úsalo para leer la tabla de workflows de un modelo y luego el .md del workflow exacto con su endpoint y esquema JSON.',
+      inputSchema: z.object({
+        path_or_url: z
+          .string()
+          .optional()
+          .describe(
+            'URL completa dentro de docs.higgsfield.ai o ruta relativa (ej. "https://docs.higgsfield.ai/docs/models/muse-image-2-0/text-to-image.md" o "/docs/llms.txt").',
+          ),
+        refresh: z
+          .boolean()
+          .optional()
+          .describe('Si es true, omite la caché TTL.'),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async ({ path_or_url, refresh }) => {
+      try {
+        const doc = await useCases.fetchModelDocs.execute(
+          path_or_url,
+          Boolean(refresh),
+        );
         return toJsonToolResult(doc);
       } catch (err) {
         return toErrorToolResult(err);
@@ -127,17 +232,17 @@ export function createHiggsfieldMcpServer(useCases: McpUseCases): McpServer {
     {
       title: 'Enviar solicitud de generación a Higgsfield',
       description:
-        'Envía un job asíncrono de imagen o vídeo a POST /{model_id}. Devuelve request_id y status_url. Nota: consume saldo de la cuenta.',
+        'Envía un job asíncrono de imagen o vídeo a POST /{model_id}. Verifica antes el endpoint exacto y el esquema de entrada con higgsfield_get_docs. Nota: consume saldo de la cuenta.',
       inputSchema: z.object({
         model_id: z
           .string()
           .min(2)
           .describe(
-            'Identificador de endpoint del modelo (ej. "higgsfield-ai/soul/v2/standard" o "lightricks/ltx-2.5/text-to-video/pro").',
+            'Path del endpoint del modelo/workflow sin dominio ni verbo HTTP (ej. "meta/muse-image-2.0/text-to-image").',
           ),
         input: z
           .record(z.string(), z.unknown())
-          .describe('Payload JSON específico del modelo (prompt, image_url, duration, etc.).'),
+          .describe('Payload JSON específico del workflow (prompt, image_url, resolution, aspect_ratio, duration, etc.).'),
         idempotency_key: z
           .string()
           .max(255)

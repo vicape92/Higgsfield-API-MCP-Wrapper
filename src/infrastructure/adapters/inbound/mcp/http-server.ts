@@ -5,6 +5,8 @@ import type { Request, Response } from 'express';
 import type { AppConfig } from '../../../config/env.js';
 import { createBearerAuthMiddleware } from './bearer-auth.middleware.js';
 import { createHiggsfieldMcpServer, type McpUseCases } from './create-mcp-server.js';
+import { createOAuthRouter } from './oauth/oauth-router.js';
+import { OAuthService } from './oauth/oauth-service.js';
 
 export function startMcpHttpServer(
   config: AppConfig,
@@ -16,12 +18,45 @@ export function startMcpHttpServer(
   });
 
   app.disable('x-powered-by');
+  app.set('trust proxy', true);
 
   app.get('/health', (_req: Request, res: Response) => {
-    res.status(200).json({ status: 'ok', service: 'open-higgsfield-mcp' });
+    res.status(200).json({
+      status: 'ok',
+      service: 'open-higgsfield-mcp',
+      version: '1.2.0',
+      oauthEnabled: Boolean(config.oauth),
+    });
   });
 
-  const authMiddleware = createBearerAuthMiddleware(config.mcpAuthToken);
+  const oauthService = config.oauth ? new OAuthService(config.oauth) : undefined;
+  if (oauthService) {
+    app.use(createOAuthRouter(oauthService));
+  }
+
+  // CORS para clientes MCP basados en navegador (exponiendo WWW-Authenticate)
+  app.use('/mcp', (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, GET, DELETE, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Authorization, Content-Type, Accept, Mcp-Protocol-Version, Mcp-Session-Id',
+    );
+    res.setHeader(
+      'Access-Control-Expose-Headers',
+      'WWW-Authenticate, Mcp-Session-Id',
+    );
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
+
+  const authMiddleware = createBearerAuthMiddleware({
+    staticToken: config.mcpAuthToken,
+    oauthService,
+  });
 
   app.post('/mcp', authMiddleware, async (req: Request, res: Response) => {
     const server = createHiggsfieldMcpServer(useCases);
@@ -65,7 +100,7 @@ export function startMcpHttpServer(
 
   return app.listen(config.port, config.host, () => {
     console.log(
-      `[higgsfield-mcp] Escuchando en http://${config.host}:${config.port}/mcp`,
+      `[higgsfield-mcp] Escuchando en http://${config.host}:${config.port}/mcp (OAuth 2.1: ${oauthService ? oauthService.issuerUrl : 'desactivado'})`,
     );
   });
 }
