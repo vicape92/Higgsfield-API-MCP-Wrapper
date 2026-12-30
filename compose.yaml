@@ -5,6 +5,8 @@ services:
       dockerfile: Dockerfile
     container_name: higgsfield-mcp
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:3100:3000"
     environment:
       NODE_ENV: production
       HOST: 0.0.0.0
@@ -15,27 +17,10 @@ services:
       HIGGSFIELD_API_BASE_URL: ${HIGGSFIELD_API_BASE_URL:-https://api.higgsfield.ai}
       HIGGSFIELD_DOCS_BASE_URL: ${HIGGSFIELD_DOCS_BASE_URL:-https://docs.higgsfield.ai}
       HTTP_TIMEOUT_MS: ${HTTP_TIMEOUT_MS:-30000}
-      MAX_POLL_TIMEOUT_MS: ${MAX_POLL_TIMEOUT_MS:-120000}
+      MAX_POLL_TIMEOUT_MS: ${MAX_POLL_TIMEOUT_MS:-85000}
+      DOCS_CACHE_TTL_MS: ${DOCS_CACHE_TTL_MS:-3600000}
     read_only: true
     tmpfs:
       - /tmp
     security_opt:
       - no-new-privileges:true
-    networks:
-      - caddy_net
-    # Si tu Caddy corre nativo en el host (systemd) en lugar de Docker:
-    # 1) Borra el bloque "networks:" de este servicio y del final del archivo.
-    # 2) Descomenta "ports:" para exponer solo en loopback:
-    # ports:
-    #   - "127.0.0.1:3000:3000"
-    #
-    # Si usas lucaslorentz/caddy-docker-proxy en vez de Caddyfile manual, descomenta:
-    # labels:
-    #   caddy: ${MCP_DOMAIN}
-    #   caddy.reverse_proxy: "{{upstreams 3000}}"
-    #   caddy.reverse_proxy.flush_interval: "-1"
-
-networks:
-  # Sustituye "caddy_net" por el nombre real de la red Docker de tu contenedor Caddy
-  caddy_net:
-    external: true
